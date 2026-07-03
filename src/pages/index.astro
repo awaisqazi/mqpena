@@ -1041,8 +1041,12 @@ const strandColor = (key) =>
     sitekey: "0x4AAAAAADu137jIrnHDLXKK",
     scriptSrc:
       "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit",
-    fallbackFormUrl:
-      "https://docs.google.com/forms/d/e/1FAIpQLSd3C-phzt3C4fgq1uJ8nnQOCgld3a541mIHw8pFKee0Sc601w/viewform",
+    // Human fallback when the check can't complete. We deliberately do NOT
+    // expose the Google Form here: handing a bot a direct link to the form
+    // defeats the gate. LinkedIn has its own spam/bot protection, so it's a
+    // safe path for a real person (e.g. an ad blocker eating the script).
+    linkedinUrl:
+      "https://www.linkedin.com/in/margaritaquinones-pena-02b63020b",
   };
 
   // Canonical page URL, sourced from the <link rel="canonical"> the Layout
@@ -1492,6 +1496,26 @@ const strandColor = (key) =>
     submitChat();
   };
 
+  // Human fallback when Turnstile can't verify (fails twice) or never loads.
+  // Points at LinkedIn, never the Google Form, so a bot gains nothing.
+  const showLinkedinFallback = (gen: number) => {
+    chatState.step = "done";
+    addIncoming(
+      "Hmm, I'm having trouble verifying this connection. The best way to reach Margarita is on LinkedIn.",
+      () => {
+        if (!chatThread || gen !== chatGen) return;
+        const a = document.createElement("a");
+        a.className = "mq-bubble mq-bubble--in mq-chat-fallback";
+        a.href = TURNSTILE.linkedinUrl;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = "Connect on LinkedIn";
+        chatThread.appendChild(a);
+        scrollThread();
+      },
+    );
+  };
+
   const renderTurnstile = (ts: any) => {
     if (!chatThread) return;
     const gen = chatGen;
@@ -1516,21 +1540,9 @@ const strandColor = (key) =>
           renderTurnstile(ts),
         );
       } else {
-        // Never lose a lead: hand off to the form itself.
-        addIncoming(
-          "The human-check isn't cooperating today. You can send me the same info directly here:",
-          () => {
-            if (!chatThread || gen !== chatGen) return;
-            const a = document.createElement("a");
-            a.className = "mq-bubble mq-bubble--in mq-chat-fallback";
-            a.href = TURNSTILE.fallbackFormUrl;
-            a.target = "_blank";
-            a.rel = "noopener noreferrer";
-            a.textContent = "Open the contact form";
-            chatThread.appendChild(a);
-            scrollThread();
-          },
-        );
+        // Two failures: never expose the form to a bot. Send humans to
+        // LinkedIn (its own spam protection) instead.
+        showLinkedinFallback(gen);
       }
     };
     try {
@@ -1545,8 +1557,11 @@ const strandColor = (key) =>
         "expired-callback": fail,
       });
     } catch {
-      // Rendering blew up entirely: fail open rather than losing the lead.
-      pass();
+      // Rendering blew up entirely: treat as a failed check, not a pass, so a
+      // bot can't bypass the gate by breaking render(). Humans get LinkedIn.
+      settled = true;
+      holder.remove();
+      showLinkedinFallback(gen);
     }
   };
 
@@ -1556,8 +1571,10 @@ const strandColor = (key) =>
     if (gen !== chatGen) return;
     const ts = (window as any).turnstile;
     if (!ok || !ts) {
-      // Turnstile blocked or unreachable: proceed ungated (see loadTurnstile).
-      completeChat();
+      // Turnstile blocked or unreachable (ad blocker, offline CDN, 5s
+      // timeout): do NOT auto-submit ungated, or a bot could just block the
+      // script to skip the gate. Send humans to LinkedIn instead.
+      showLinkedinFallback(gen);
       return;
     }
     addIncoming("One quick check that you're human...", () =>
