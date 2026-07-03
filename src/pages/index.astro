@@ -828,8 +828,15 @@ const strandColor = (key) =>
     </footer>
     </div>
     <!-- /.mq-full -->
+  </main>
 
-    <!-- ============================ FLOATING BUSINESS CARD ============================ -->
+  {/*
+    Floating overlays are deliberately OUTSIDE <main class="mq"> as direct
+    children of <body>: any ancestor with a transform/filter/will-change
+    (e.g. .reveal animations) becomes the containing block for
+    position:fixed, which would make these chips scroll away with the page.
+  */}
+  <!-- ============================ FLOATING BUSINESS CARD ============================ -->
     <div class="mq-bizcard" id="mq-bizcard">
       <div class="mq-bizcard-panel" id="mq-bizcard-panel" hidden>
         <button
@@ -948,6 +955,31 @@ const strandColor = (key) =>
           </div>
           <button
             type="button"
+            class="mq-chat-restart"
+            id="mq-chat-restart"
+            aria-label="Restart conversation"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <polyline
+                points="1.5 4.5 1.5 10.5 7.5 10.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              ></polyline>
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M4 15a9 9 0 1 0 2.13-9.36L1.5 10.5"
+              ></path>
+            </svg>
+          </button>
+          <button
+            type="button"
             class="mq-chat-close"
             id="mq-chat-close"
             aria-label="Close chat"
@@ -977,9 +1009,8 @@ const strandColor = (key) =>
       </div>
     </div>
 
-    <!-- Toast for clipboard fallback -->
-    <div class="mq-toast" id="mq-toast" role="status" hidden>Link copied</div>
-  </main>
+  <!-- Toast for clipboard fallback -->
+  <div class="mq-toast" id="mq-toast" role="status" hidden>Link copied</div>
 </Layout>
 
 <script>
@@ -999,6 +1030,19 @@ const strandColor = (key) =>
       phone: "entry.169027817",
       context: "entry.921905000",
     },
+  };
+
+  // Cloudflare Turnstile ("mqpena chat" widget, Managed mode). The token is a
+  // CLIENT-SIDE gate only: it is never sent with the Google Form POST, and
+  // there is no server-side siteverify yet. Real verification would need a
+  // proxy in front of the form (e.g. a Cloudflare Worker holding
+  // TURNSTILE_SECRET_KEY, see .env).
+  const TURNSTILE = {
+    sitekey: "0x4AAAAAADu137jIrnHDLXKK",
+    scriptSrc:
+      "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit",
+    fallbackFormUrl:
+      "https://docs.google.com/forms/d/e/1FAIpQLSd3C-phzt3C4fgq1uJ8nnQOCgld3a541mIHw8pFKee0Sc601w/viewform",
   };
 
   // Canonical page URL, sourced from the <link rel="canonical"> the Layout
@@ -1149,6 +1193,7 @@ const strandColor = (key) =>
     | "email"
     | "phone"
     | "context"
+    | "review"
     | "done";
   const chatState = {
     step: "intent" as ChatStep,
@@ -1157,6 +1202,11 @@ const strandColor = (key) =>
     data: { intent: "", message: "", name: "", email: "", phone: "", context: "" },
     started: false,
   };
+
+  // Bumped on every restart. Async callbacks (typing timers, Turnstile
+  // callbacks) capture the generation they were created in and bail out if a
+  // restart happened since, so a stale timer can't resurrect old flow state.
+  let chatGen = 0;
 
   const INTENTS = [
     {
@@ -1194,6 +1244,7 @@ const strandColor = (key) =>
       after?.();
       return;
     }
+    const gen = chatGen;
     const typing = document.createElement("div");
     typing.className = "mq-bubble mq-bubble--in mq-bubble--typing";
     typing.setAttribute("aria-hidden", "true");
@@ -1202,9 +1253,34 @@ const strandColor = (key) =>
     scrollThread();
     window.setTimeout(() => {
       typing.remove();
+      if (gen !== chatGen) return; // conversation restarted meanwhile
       addBubble(text, "in");
       after?.();
     }, 900);
+  };
+
+  // Generic tap-only choice bubbles (used by review + restart prompts).
+  const addChoices = (
+    choices: { label: string; onPick: () => void; echo?: boolean }[],
+  ): HTMLElement | null => {
+    if (!chatThread) return null;
+    const wrap = document.createElement("div");
+    wrap.className = "mq-chat-quick";
+    choices.forEach((c) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mq-chat-quick-btn";
+      b.textContent = c.label;
+      b.addEventListener("click", () => {
+        wrap.remove();
+        if (c.echo !== false) addBubble(c.label, "out");
+        c.onPick();
+      });
+      wrap.appendChild(b);
+    });
+    chatThread.appendChild(wrap);
+    scrollThread();
+    return wrap;
   };
 
   const showQuickReplies = () => {
@@ -1302,18 +1378,191 @@ const strandColor = (key) =>
     chatState.step = "context";
     addIncoming(
       "Last one: what company are you with, and where did we meet?",
-      () => showSkip(finishChat),
+      () => showSkip(showReview),
     );
   };
 
-  const finishChat = () => {
-    chatState.step = "done";
+  /* ---------------- Restart ---------------- */
+  let restartPromptOpen = false;
+
+  const resetChat = () => {
+    chatGen++;
+    restartPromptOpen = false;
+    chatState.step = "intent";
+    chatState.emailRetried = false;
+    chatState.phoneRetried = false;
+    chatState.data = {
+      intent: "",
+      message: "",
+      name: "",
+      email: "",
+      phone: "",
+      context: "",
+    };
+    turnstileAttempts = 0;
+    skipWrap = null;
+    if (chatThread) chatThread.innerHTML = "";
+    hideInputBar();
+    addIncoming(
+      "Hola! I'm so glad you stopped by. What brings you here?",
+      showQuickReplies,
+    );
+  };
+
+  // Header restart button: confirm inline with tap-only bubbles, never a
+  // browser confirm().
+  const askRestart = () => {
+    if (!chatThread || restartPromptOpen) return;
+    restartPromptOpen = true;
+    const question = document.createElement("div");
+    question.className = "mq-bubble mq-bubble--in";
+    question.textContent = "Start over?";
+    chatThread.appendChild(question);
+    const wrap = addChoices([
+      {
+        label: "Yes, restart",
+        echo: false,
+        onPick: () => resetChat(),
+      },
+      {
+        label: "Keep going",
+        echo: false,
+        onPick: () => {
+          question.remove();
+          restartPromptOpen = false;
+          if (chatInputBar && !chatInputBar.hidden) chatInput?.focus();
+        },
+      },
+    ]);
+    if (!wrap) restartPromptOpen = false;
+  };
+
+  /* ---------------- Review before send ---------------- */
+  const truncate = (v: string, max = 80) =>
+    v.length > max ? v.slice(0, max - 1).trimEnd() + "…" : v;
+
+  const showReview = () => {
+    chatState.step = "review";
     clearSkip();
     hideInputBar();
+    const d = chatState.data;
+    const parts = [d.intent, truncate(d.message), d.name, d.email];
+    if (d.phone) parts.push(d.phone);
+    if (d.context) parts.push(truncate(d.context));
+    addIncoming(`Here's what I have: ${parts.join(" · ")}. Send it?`, () => {
+      addChoices([
+        { label: "Send it", onPick: runTurnstileGate },
+        { label: "Start over", echo: false, onPick: () => resetChat() },
+      ]);
+    });
+  };
+
+  /* ---------------- Turnstile gate ---------------- */
+  let turnstileAttempts = 0;
+  let turnstileLoad: Promise<boolean> | null = null;
+
+  // Lazy-load the Turnstile script the first time the chat opens.
+  const loadTurnstile = (): Promise<boolean> => {
+    if (turnstileLoad) return turnstileLoad;
+    turnstileLoad = new Promise((resolve) => {
+      if ((window as any).turnstile) {
+        resolve(true);
+        return;
+      }
+      const s = document.createElement("script");
+      s.src = TURNSTILE.scriptSrc;
+      s.async = true;
+      s.defer = true;
+      s.onload = () => resolve(true);
+      s.onerror = () => resolve(false);
+      document.head.appendChild(s);
+      // Ad blockers / offline CDNs can swallow the script without firing
+      // onerror. After 5s, resolve with whatever we have so the chat is
+      // never bricked by the gate.
+      window.setTimeout(() => resolve(!!(window as any).turnstile), 5000);
+    });
+    return turnstileLoad;
+  };
+
+  const completeChat = () => {
+    chatState.step = "done";
     addIncoming(
       `Got it, ${chatState.data.name}! I'll be in touch soon. Gracias!`,
     );
     submitChat();
+  };
+
+  const renderTurnstile = (ts: any) => {
+    if (!chatThread) return;
+    const gen = chatGen;
+    const holder = document.createElement("div");
+    holder.className = "mq-bubble mq-bubble--in mq-turnstile";
+    chatThread.appendChild(holder);
+    scrollThread();
+    let settled = false;
+    const pass = () => {
+      if (settled || gen !== chatGen) return;
+      settled = true;
+      holder.remove();
+      completeChat();
+    };
+    const fail = () => {
+      if (settled || gen !== chatGen) return;
+      settled = true;
+      holder.remove();
+      turnstileAttempts++;
+      if (turnstileAttempts < 2) {
+        addIncoming("Hmm, that check didn't go through. One more try...", () =>
+          renderTurnstile(ts),
+        );
+      } else {
+        // Never lose a lead: hand off to the form itself.
+        addIncoming(
+          "The human-check isn't cooperating today. You can send me the same info directly here:",
+          () => {
+            if (!chatThread || gen !== chatGen) return;
+            const a = document.createElement("a");
+            a.className = "mq-bubble mq-bubble--in mq-chat-fallback";
+            a.href = TURNSTILE.fallbackFormUrl;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = "Open the contact form";
+            chatThread.appendChild(a);
+            scrollThread();
+          },
+        );
+      }
+    };
+    try {
+      ts.render(holder, {
+        sitekey: TURNSTILE.sitekey,
+        theme: "light",
+        size: "flexible",
+        // Token is intentionally discarded: client-side gate only (see the
+        // TURNSTILE config comment).
+        callback: pass,
+        "error-callback": fail,
+        "expired-callback": fail,
+      });
+    } catch {
+      // Rendering blew up entirely: fail open rather than losing the lead.
+      pass();
+    }
+  };
+
+  const runTurnstileGate = async () => {
+    const gen = chatGen;
+    const ok = await loadTurnstile();
+    if (gen !== chatGen) return;
+    const ts = (window as any).turnstile;
+    if (!ok || !ts) {
+      // Turnstile blocked or unreachable: proceed ungated (see loadTurnstile).
+      completeChat();
+      return;
+    }
+    addIncoming("One quick check that you're human...", () =>
+      renderTurnstile(ts),
+    );
   };
 
   const handleChatSend = () => {
@@ -1365,7 +1614,7 @@ const strandColor = (key) =>
     } else if (chatState.step === "context") {
       clearSkip();
       chatState.data.context = value;
-      finishChat();
+      showReview();
     }
   };
 
@@ -1381,6 +1630,7 @@ const strandColor = (key) =>
     if (!chatOverlay) return;
     chatOverlay.hidden = false;
     document.body.classList.add("mq-chat-lock");
+    loadTurnstile(); // warm the (lazy) Turnstile script for the final gate
     if (!chatState.started) {
       chatState.started = true;
       addIncoming(
@@ -1408,6 +1658,9 @@ const strandColor = (key) =>
 
   chatTab?.addEventListener("click", openChat);
   chatClose?.addEventListener("click", closeChat);
+  document
+    .getElementById("mq-chat-restart")
+    ?.addEventListener("click", askRestart);
   chatOverlay?.addEventListener("click", (e) => {
     if (e.target === chatOverlay) closeChat();
   });
@@ -1421,7 +1674,13 @@ const strandColor = (key) =>
      "Many Threads, One Movement" · founder / resume page
      Page-scoped. Warm cream editorial base, dark hero + stats band.
      ============================================================ */
-  .mq {
+  /* Palette custom props are shared with the floating overlays, which live
+     outside .mq (direct children of <body>, see the markup comment there). */
+  .mq,
+  .mq-bizcard,
+  .mq-chat-tab,
+  .mq-chat-overlay,
+  .mq-toast {
     --ink: #1e1e1e;
     --cream: #fbf6ef;
     --cream-deep: #f2e8dc;
@@ -1430,10 +1689,18 @@ const strandColor = (key) =>
     --tan: #b5a18d;
     --rose: #d98c7a;
     --dark: #171412;
+  }
+  .mq {
     background: var(--cream);
     color: var(--ink);
     font-family: var(--font-body);
     overflow-x: hidden;
+  }
+  .mq-bizcard,
+  .mq-chat-tab,
+  .mq-chat-overlay,
+  .mq-toast {
+    font-family: var(--font-body);
   }
 
   .mq-italic {
@@ -2974,6 +3241,23 @@ const strandColor = (key) =>
   .mq-chat-close:hover {
     color: #fff;
   }
+  .mq-chat-restart {
+    background: transparent;
+    border: none;
+    color: #cdbfac;
+    cursor: pointer;
+    padding: 0.35rem;
+    display: inline-flex;
+    align-items: center;
+  }
+  .mq-chat-restart svg {
+    width: 17px;
+    height: 17px;
+  }
+  .mq-chat-restart:hover,
+  .mq-chat-restart:focus-visible {
+    color: var(--gold);
+  }
 
   .mq-chat-thread {
     flex: 1;
@@ -3064,6 +3348,28 @@ const strandColor = (key) =>
   .mq-chat-thread :global(.mq-chat-quick-btn:focus-visible) {
     background: var(--gold);
     border-color: var(--gold);
+    color: var(--ink);
+  }
+  /* Turnstile widget presented as an incoming "bubble". Full-width so the
+     flexible-size widget fits the phone frame at 375px. */
+  .mq-chat-thread :global(.mq-turnstile) {
+    width: 100%;
+    max-width: 100%;
+    padding: 0.45rem;
+    min-height: 70px;
+  }
+  .mq-chat-thread :global(.mq-turnstile iframe) {
+    max-width: 100%;
+  }
+  /* Fallback link bubble when the human-check fails twice. */
+  .mq-chat-thread :global(.mq-chat-fallback) {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    font-weight: 600;
+    color: var(--gold-deep);
+    cursor: pointer;
+  }
+  .mq-chat-thread :global(.mq-chat-fallback:hover) {
     color: var(--ink);
   }
 

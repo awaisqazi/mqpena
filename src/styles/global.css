@@ -25,16 +25,17 @@
 }
 
 html {
-  overflow-x: hidden;
   -webkit-text-size-adjust: 100%;
 }
 
+/* NOTE: no overflow-x:hidden on html/body. On iOS that can re-root scrolling
+   and break position:fixed overlays (the floating business card and chat
+   tab). Horizontal overflow is contained by main.mq instead. */
 body {
   margin: 0;
   background: #fff;
   color: var(--color-off-black);
   font-family: var(--font-body);
-  overflow-x: hidden;
 }
 
 img,

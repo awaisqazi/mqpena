@@ -11,13 +11,16 @@ interface Props {
 }
 
 const { title, description } = Astro.props;
-const socialImageUrl = new URL("/images/margarita.jpg", SITE_URL).href;
+// Dedicated square headshot for link previews (iMessage/socials require an
+// absolute URL). The hero/business-card portrait stays margarita.jpg.
+const socialImageUrl = new URL("/images/margarita-share.jpg", SITE_URL).href;
 
 const jsonLd = {
   "@context": "https://schema.org",
   "@type": "Person",
   name: "Margarita Quiñones-Peña",
   url: SITE_URL,
+  image: socialImageUrl,
   jobTitle: ["Founder & Executive Director", "Sr. Technical Product Manager"],
   description:
     "Industrial engineer, product leader, 500-hour E-RYT yoga teacher, author, and founder of The Latina Sweat Project.",
@@ -60,14 +63,17 @@ const jsonLd = {
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={socialImageUrl} />
-    <meta property="og:image:alt" content="Portrait of Margarita Quiñones-Peña" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="800" />
+    <meta property="og:image:height" content="800" />
+    <meta property="og:image:alt" content="Margarita Quiñones-Peña" />
 
     <!-- Twitter -->
     <meta name="twitter:card" content="summary" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={socialImageUrl} />
-    <meta name="twitter:image:alt" content="Portrait of Margarita Quiñones-Peña" />
+    <meta name="twitter:image:alt" content="Margarita Quiñones-Peña" />
 
     <!-- Fonts: Rubik (body) + Playfair Display (display) -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
