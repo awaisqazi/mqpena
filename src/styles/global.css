@@ -1,0 +1,123 @@
+/* ============================================================
+   mqpena.com · global styles
+   Brand tokens and shared helpers carried over from the
+   Latina Sweat Project design system (gold foil, scroll reveal).
+   Page-specific styles live in src/pages/index.astro.
+   ============================================================ */
+
+:root {
+  --color-vibrant-pink: #b5a18d;
+  --color-accent-gold: #ffbd59;
+  --color-off-black: #1e1e1e;
+  --color-medium-gray: #555555;
+  --color-light-gray: #fdf2f2;
+
+  --font-sans: "Rubik", sans-serif;
+  --font-body: "Rubik", sans-serif;
+  --font-display: "Playfair Display", "Rubik", serif;
+}
+
+/* ---- Minimal reset ---- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: #fff;
+  color: var(--color-off-black);
+  font-family: var(--font-body);
+  overflow-x: hidden;
+}
+
+img,
+svg {
+  max-width: 100%;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+button {
+  font-family: inherit;
+}
+
+/* Visually hidden, still available to assistive tech. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- Gold-foil text: warm gold gradient clipped to the text. Static by
+   default; the shimmer sweep only runs when motion is allowed. ---- */
+.gala-foil {
+  background-image: linear-gradient(
+    100deg,
+    #f4a833 0%,
+    #ffbd59 22%,
+    #fff3d8 42%,
+    #ffbd59 62%,
+    #f4a833 100%
+  );
+  background-size: 220% 100%;
+  background-position: 0% 50%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gala-foil {
+    animation: gala-shimmer 6s ease-in-out infinite;
+  }
+}
+
+@keyframes gala-shimmer {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+/* ---- Scroll-reveal: opted-in elements fade/rise into view. Driven by a tiny
+   IntersectionObserver in Layout.astro that adds `.is-visible`. The hidden
+   initial state is gated behind `.js` so that, without JavaScript, content
+   stays fully visible instead of being stuck hidden. ---- */
+.js .reveal {
+  opacity: 0;
+  transform: translateY(18px);
+  transition:
+    opacity 0.7s cubic-bezier(0.25, 0.8, 0.25, 1),
+    transform 0.7s cubic-bezier(0.25, 0.8, 0.25, 1);
+  will-change: opacity, transform;
+}
+
+.js .reveal.is-visible {
+  opacity: 1;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .js .reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}
